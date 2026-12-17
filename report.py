@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Corre Falcon3 y Laya sobre cases/ y escribe report.html.
+"""Corre Laya sobre cases/ y escribe report.html.
 
 Precisión de un caso: 100 si el área y requiere_revision coinciden con
 ESPERADO, 0 si no. Precisión general: aciertos / casos. Precisión por
@@ -20,13 +20,11 @@ from pathlib import Path
 from laya import Router
 
 import classifier
-from llm_classifier import AREAS, CASES_DIR, MANUAL, classify as classify_falcon
-from llm_classifier import evaluate, load_cases
+from classifier import AREAS, CASES_DIR, MANUAL, evaluate, load_cases
 
 ROOT = Path(__file__).resolve().parent
 REPORT_PATH = ROOT / "report.html"
 
-FALCON = "Falcon3"
 LAYA = "Laya"
 
 
@@ -89,34 +87,6 @@ def _summary(name: str, rows: list[dict], carga_s: float) -> dict:
     }
 
 
-def run_falcon(cases, model: str) -> dict:
-    try:
-        from openai import OpenAI
-    except ImportError as exc:
-        raise SystemExit(
-            "Falta openai en este entorno. Con el venv activo: pip install openai"
-        ) from exc
-
-    started = time.perf_counter()
-    client = OpenAI(base_url="http://127.0.0.1:11434/v1", api_key="ollama", timeout=180)
-    carga = time.perf_counter() - started
-    rows = []
-    for case in cases:
-        started = time.perf_counter()
-        error = None
-        data = None
-        try:
-            data = classify_falcon(client, model, case)
-        except Exception as exc:
-            error = str(exc)
-        seconds = time.perf_counter() - started
-        row = _row(case, data, seconds, error)
-        rows.append(row)
-        mark = "ok" if row["ok"] else "fallo"
-        print(f"{FALCON} {row['caso']}: {row['segundos']:.2f}s {mark}", flush=True)
-    return _summary(FALCON, rows, carga)
-
-
 def run_laya(cases, lang: str) -> dict:
     started = time.perf_counter()
     router = Router()
@@ -146,26 +116,23 @@ def write_report(payload: dict, path: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Informe de precisión y tiempo.")
+    parser = argparse.ArgumentParser(description="Informe de precisión y tiempo de Laya.")
     parser.add_argument("--cases", type=Path, default=CASES_DIR)
     parser.add_argument("--only", help="un solo caso: nombre de fichero o stem")
-    parser.add_argument("--model", default="falcon3:7b")
     parser.add_argument("--lang", default="es")
     parser.add_argument("--out", type=Path, default=REPORT_PATH)
     args = parser.parse_args()
 
     cases = load_cases(args.cases, args.only)
-    falcon = run_falcon(cases, args.model)
     laya = run_laya(cases, args.lang)
-    payload = {"modelos": [falcon, laya], "areas": list(AREAS), "manual": MANUAL}
+    payload = {"modelos": [laya], "areas": list(AREAS), "manual": MANUAL}
     write_report(payload, args.out)
     print(f"informe: {args.out}")
-    for model in payload["modelos"]:
-        print(
-            f"{model['nombre']}: precisión {model['precision']}% "
-            f"({model['aciertos']}/{model['total']}), "
-            f"tiempo general {model['general_s']}s"
-        )
+    print(
+        f"{laya['nombre']}: precisión {laya['precision']}% "
+        f"({laya['aciertos']}/{laya['total']}), "
+        f"tiempo general {laya['general_s']}s"
+    )
 
 
 HTML = r"""<!DOCTYPE html>
@@ -181,7 +148,7 @@ HTML = r"""<!DOCTYPE html>
     main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 48px; }
     h1 { font-size: 1.4rem; font-weight: 650; margin: 0 0 6px; }
     p.note { margin: 0 0 20px; color: #9aabbd; font-size: 0.92rem; }
-    .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+    .cards { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 16px; }
     .card, .panel { background: #1c2430; border-radius: 12px; padding: 16px 18px; }
     .card h2 { margin: 0; font-size: 1rem; }
     .card .num { font-size: 1.8rem; margin: 8px 0 0; }
@@ -198,21 +165,19 @@ HTML = r"""<!DOCTYPE html>
 <body>
 <main>
   <h1>Precisión y tiempo</h1>
-  <p class="note">Precisión de un caso: área y revisión correctas. Precisión general: aciertos / casos. Precisión por área: aciertos de esa área / veces que el modelo la eligió. Tiempo de caso: solo la clasificación. Tiempo general: carga más casos.</p>
+  <p class="note">Precisión de un caso: área y revisión correctas. Precisión general: aciertos / casos. Precisión por área: aciertos de esa área / veces que el clasificador la eligió. Tiempo de caso: solo la clasificación. Tiempo general: carga más casos.</p>
   <div class="cards" id="cards"></div>
   <section class="panel"><h2>Tiempo por caso</h2><div id="tiempo"></div></section>
   <section class="panel"><h2>Precisión por caso</h2><div id="precision"></div></section>
   <section class="panel"><h2>Precisión y tiempo por caso</h2><div id="ambos-caso"></div></section>
-  <section class="panel"><h2>Precisión y tiempo general</h2><div id="ambos"></div></section>
   <section class="panel"><h2>Precisión por área</h2><div id="areas"></div></section>
   <section class="panel"><h2>Detalle</h2><div id="tabla"></div></section>
 </main>
 <script>
 const report = /*__DATA__*/;
 const models = report.modelos;
-const names = models.map((m) => m.nombre);
 const cases = models[0].casos.map((row) => row.caso);
-const colors = ["#5B8DEF", "#3DDC97"];
+const colors = ["#3DDC97"];
 const base = {
   chart: { background: "transparent", foreColor: "#e8eef6", toolbar: { show: true }, fontFamily: "Segoe UI, sans-serif" },
   theme: { mode: "dark" },
@@ -261,41 +226,16 @@ chart("#ambos-caso", {
     ...models.map((model) => ({ name: model.nombre + " precisión (%)", type: "line", data: model.casos.map((row) => row.precision) })),
   ],
   chart: { ...base.chart, type: "line", height: 400 },
-  stroke: { width: [0, 0, 3, 3], curve: "smooth" },
-  markers: { size: [0, 0, 5, 5] },
+  stroke: { width: [0, 3], curve: "smooth" },
+  markers: { size: [0, 5] },
   plotOptions: { bar: { borderRadius: 4, columnWidth: "55%" } },
-  colors: ["#5B8DEF", "#3DDC97", "#8FB4F5", "#F0C14D"],
+  colors: ["#3DDC97", "#F0C14D"],
   xaxis: { categories: cases },
   yaxis: [
     { seriesName: models[0].nombre + " tiempo (s)", title: { text: "Segundos" }, decimalsInFloat: 1 },
-    { seriesName: models[0].nombre + " tiempo (s)", show: false, decimalsInFloat: 1 },
     { seriesName: models[0].nombre + " precisión (%)", opposite: true, min: 0, max: 100, title: { text: "Precisión %" } },
-    { seriesName: models[0].nombre + " precisión (%)", opposite: true, show: false, min: 0, max: 100 },
   ],
   tooltip: { shared: true, intersect: false },
-});
-
-chart("#ambos", {
-  ...base,
-  series: [
-    { name: "Tiempo general (s)", type: "column", data: models.map((model) => model.general_s) },
-    { name: "Precisión (%)", type: "line", data: models.map((model) => model.precision) },
-  ],
-  chart: { ...base.chart, type: "line", height: 380 },
-  stroke: { width: [0, 3], curve: "smooth" },
-  markers: { size: [0, 6] },
-  plotOptions: { bar: { borderRadius: 6, columnWidth: "40%" } },
-  colors: ["#5B8DEF", "#F0C14D"],
-  xaxis: { categories: names },
-  yaxis: [
-    { title: { text: "Segundos" }, decimalsInFloat: 1 },
-    { opposite: true, min: 0, max: 100, title: { text: "Precisión %" } },
-  ],
-  dataLabels: {
-    enabled: true,
-    enabledOnSeries: [0, 1],
-    formatter: (value, opts) => opts.seriesIndex === 1 ? value + "%" : value + "s",
-  },
 });
 
 const areaNames = report.areas;
@@ -315,7 +255,7 @@ chart("#areas", {
   tooltip: { y: { formatter: (value) => value === null || value === undefined ? "sin predicciones" : value + "%" } },
 });
 
-const header = `<tr><th>Caso</th><th>Modelo</th><th>Esperado</th><th>Área</th><th>Precisión</th><th>Tiempo</th></tr>`;
+const header = `<tr><th>Caso</th><th>Clasificador</th><th>Esperado</th><th>Área</th><th>Precisión</th><th>Tiempo</th></tr>`;
 const body = models.flatMap((model) => model.casos.map((row) => {
   const mark = row.ok ? "ok" : "bad";
   const label = row.error ? "error" : (row.ok ? "100%" : "0%");
