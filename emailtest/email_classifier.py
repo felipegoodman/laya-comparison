@@ -1,15 +1,9 @@
 import argparse
 import csv
-import json
 import os
+import sqlite3
 import sys
-import time
 from pathlib import Path
-from types import SimpleNamespace
-
-from imap_tools import MailBox
-from bs4 import BeautifulSoup
-from laya import Router
 
 _DIR = Path(__file__).resolve().parent
 _ROOT = _DIR.parent
@@ -17,47 +11,8 @@ for path in (_ROOT, _DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from classifier import classify
-
-CATEGORIES_JSON = _ROOT / "categories.json"
-REVIEW_ID = "OTROS_para_REVISAR"  # categoría de revisión humana en categories.json
-
-
-def load_categories(path: Path = CATEGORIES_JSON) -> SimpleNamespace:
-    """Lee categories.json: descripciones (lo que ve Laya), destinos y umbrales."""
-    config = json.loads(path.read_text(encoding="utf-8"))
-    cats = config["categories"]
-    ids = [c["id"] for c in cats]
-    if len(set(ids)) != len(ids):
-        raise SystemExit(f"Hay ids repetidos en {path.name}")
-    if REVIEW_ID not in ids:
-        raise SystemExit(f"Falta la categoría de revisión {REVIEW_ID} en {path.name}")
-    default_threshold = float(config.get("defaultThreshold", 0.0))
-    return SimpleNamespace(
-        descriptions={c["id"]: c["description"] for c in cats},
-        destinations={c["id"]: c["destination"] for c in cats},
-        thresholds={c["id"]: float(c.get("threshold", default_threshold)) for c in cats},
-        min_margin=float(config.get("minMargin", 0.0)),
-        manual=REVIEW_ID,
-    )
-
-
-CATEGORIES = load_categories()
-
-
-def apply_thresholds(categoria, probs, cats):
-    """Si la probabilidad o el margen no llegan al umbral, el correo va a revisión manual.
-
-    Devuelve (categoria_final, margen). El margen es p(elegida) - p(segunda).
-    """
-    if categoria == cats.manual or categoria not in probs:
-        return categoria, None
-    p = float(probs[categoria])
-    otros = [float(v) for k, v in probs.items() if k != categoria]
-    margen = p - max(otros) if otros else p
-    if p < cats.thresholds[categoria] or margen < cats.min_margin:
-        return cats.manual, round(margen, 3)
-    return categoria, round(margen, 3)
+from categorias import CATEGORIES  # noqa: E402
+from clasificadores import MODELO_DEFAULT, REGISTRO, parse_modelos  # noqa: E402
 
 
 def _load_dotenv(path: Path) -> None:
@@ -75,90 +30,67 @@ def _load_dotenv(path: Path) -> None:
 for _env_path in (_ROOT / ".env", _DIR / ".env"):
     _load_dotenv(_env_path)
 
-IMAP_SERVER = os.environ.get("IMAP_HOST") or os.environ.get("IMAP_SERVER", "")
-EMAIL_USER = os.environ.get("IMAP_USER", "")
-EMAIL_PASSWORD = os.environ.get("IMAP_PASSWORD", "")
-
+DB_PATH = Path(os.environ.get("CLF_DB_PATH") or (_ROOT / "clf_emails.sqlite3"))
 DEFAULT_LIMIT = 400
-OUTPUT_JSON = Path(__file__).with_name("normalized_emails.json")
-OUTPUT_CSV = Path(__file__).with_name("classified_emails.csv")
+OUTPUT_CSV = _DIR / "classified_emails.csv"
+
+# Columnas por modelo. Con un solo modelo van sin prefijo; con varios, prefijo "<nombre>_".
+COLUMNAS = [
+    "categoria", "categoria_modelo", "probabilidad",
+    "margen", "destination", "segundos", "requiere_revision",
+]
 
 
-def ingest_emails(limit: int = DEFAULT_LIMIT):
-    if not IMAP_SERVER or not EMAIL_USER or not EMAIL_PASSWORD:
-        raise SystemExit(
-            "Faltan credenciales IMAP. Define IMAP_HOST, IMAP_USER e IMAP_PASSWORD en .env"
-        )
-    raw_emails = []
-    with MailBox(IMAP_SERVER).login(EMAIL_USER, EMAIL_PASSWORD, initial_folder="INBOX") as mailbox:
-        # reverse=True: los N más recientes primero
-        for msg in mailbox.fetch(limit=limit, reverse=True):
-            raw_emails.append({
-                "from": msg.from_,
-                "to": list(msg.to),
-                "subject": msg.subject,
-                "text": msg.text,
-                "html": msg.html,
-            })
-    return raw_emails
+def leer_correos(limit: int = DEFAULT_LIMIT):
+    """Primeros N registros de clf_emails (por id) con cuerpo_texto no vacío."""
+    if not DB_PATH.is_file():
+        raise SystemExit(f"No existe la base de datos: {DB_PATH} (ajusta CLF_DB_PATH en .env)")
+    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    try:
+        rows = con.execute(
+            """
+            SELECT id, remitente, asunto, cuerpo_texto
+            FROM clf_emails
+            WHERE cuerpo_texto IS NOT NULL AND TRIM(cuerpo_texto) <> ''
+            ORDER BY id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    finally:
+        con.close()
+    return [
+        {
+            "id": row_id,
+            "from": (remitente or "").strip(),
+            "subject": (asunto or "").strip(),
+            "body": cuerpo.strip(),
+        }
+        for row_id, remitente, asunto, cuerpo in rows
+    ]
 
 
-def normalize_emails(raw_emails):
-    normalized = []
-    for email in raw_emails:
-        if email["text"]:
-            body = email["text"].strip()
-        else:
-            body = BeautifulSoup(email["html"] or "", "html.parser").get_text(separator="\n", strip=True)
+def classify_emails(correos, clasificadores):
+    """Clasifica cada correo con cada modelo ya cargado y escribe el CSV."""
+    multi = len(clasificadores) > 1
+    prefijos = [f"{c.nombre}_" if multi else "" for c in clasificadores]
 
-        normalized.append({
-            "from": (email["from"] or "").strip(),
-            "to": email["to"],
-            "subject": (email["subject"] or "").strip(),
-            "body": body,
-        })
-
-    OUTPUT_JSON.write_text(
-        json.dumps(normalized, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    return normalized
-
-
-def classify_emails(normalized_emails, lang: str = "es"):
-    cats = CATEGORIES
-    router = Router()
     rows = []
-    for email in normalized_emails:
-        case = SimpleNamespace(
-            subject=email["subject"],
-            body=email["body"],
-            sender=email["from"],
-        )
-        started = time.perf_counter()
-        data, _routing = classify(
-            router, case, lang, criteria=cats.descriptions, review_category=cats.manual,
-        )
-        segundos = round(time.perf_counter() - started, 3)
-        modelo = data["categoria"]
-        categoria, margen = apply_thresholds(modelo, data.get("probabilidades") or {}, cats)
-        if categoria not in cats.descriptions:
-            categoria = cats.manual
-        rows.append({
-            "from": email["from"],
-            "subject": email["subject"],
-            "categoria": categoria,
-            "categoria_modelo": modelo,
-            "probabilidad": data.get("probabilidad"),
-            "margen": margen,
-            "destination": cats.destinations.get(categoria, ""),
-            "segundos": segundos,
-            "requiere_revision": categoria == cats.manual,
-        })
+    for email in correos:
+        row = {"id": email["id"], "from": email["from"], "subject": email["subject"]}
+        for clf, pre in zip(clasificadores, prefijos):
+            p = clf.clasificar(email["subject"], email["body"], email["from"])
+            row[pre + "categoria"] = p.categoria
+            row[pre + "categoria_modelo"] = p.modelo
+            row[pre + "probabilidad"] = p.probabilidad
+            row[pre + "margen"] = p.margen
+            row[pre + "destination"] = CATEGORIES.destinations.get(p.categoria, "")
+            row[pre + "segundos"] = p.segundos
+            row[pre + "requiere_revision"] = p.categoria == CATEGORIES.manual
+        rows.append(row)
 
-    fieldnames = [
-        "from", "subject", "categoria", "categoria_modelo", "probabilidad",
-        "margen", "destination", "segundos", "requiere_revision",
+    fieldnames = ["id", "from", "subject"] + [
+        pre + col for pre in prefijos for col in COLUMNAS
     ]
     with OUTPUT_CSV.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -168,49 +100,47 @@ def classify_emails(normalized_emails, lang: str = "es"):
     return rows
 
 
-def classification_pipeline(
-    skip_ingest=False,
-    skip_normalize=False,
-    skip_classify=False,
-    lang="es",
-    limit=DEFAULT_LIMIT,
-):
-    if skip_ingest:
-        raw_emails = None
-    else:
-        raw_emails = ingest_emails(limit)
-    if skip_normalize:
-        normalized_emails = json.loads(OUTPUT_JSON.read_text(encoding="utf-8"))[:limit]
-    else:
-        if raw_emails is None:
-            raise SystemExit("Sin ingest: pasa --skip-ingest junto con --skip-normalize")
-        normalized_emails = normalize_emails(raw_emails)
+def classification_pipeline(lang="es", limit=DEFAULT_LIMIT, modelos=(MODELO_DEFAULT,)):
+    # Cargar modelos antes de leer la base: si falta algo (servicio Kev, Laya), falla rápido.
+    clasificadores = [REGISTRO[m](CATEGORIES, lang=lang) for m in modelos]
+    for clf in clasificadores:
+        clf.cargar()
 
-    if not skip_classify:
-        classify_emails(normalized_emails, lang=lang)
+    correos = leer_correos(limit)
+    if not correos:
+        raise SystemExit("No hay correos con cuerpo_texto en clf_emails")
+    print(f"Correos a clasificar: {len(correos)}")
 
-    return normalized_emails
+    classify_emails(correos, clasificadores)
+    return correos
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Ingesta, normaliza y clasifica correos con Laya.")
-    parser.add_argument("--skip-ingest", action="store_true", help="no leer IMAP")
-    parser.add_argument("--skip-normalize", action="store_true", help="usar normalized_emails.json")
-    parser.add_argument("--skip-classify", action="store_true", help="no clasificar ni escribir CSV")
+    parser = argparse.ArgumentParser(description="Clasifica correos de clf_emails (SQLite).")
     parser.add_argument("--lang", default="es", help="idioma para Laya")
-    parser.add_argument("--n", type=int, default=DEFAULT_LIMIT, help="primeros N correos (los más recientes)")
+    parser.add_argument("--n", type=int, default=DEFAULT_LIMIT, help="primeros N correos (por id)")
+    parser.add_argument(
+        "--modelos",
+        default=None,
+        help="números de modelo separados por coma. 1=laya, 2=kev. Default: 1",
+    )
     args = parser.parse_args()
+
     if args.n < 1:
         raise SystemExit("--n debe ser mayor que 0")
-    
+    if args.modelos is None:
+        print("No indicaste --modelos: se usa Laya (1) por defecto.")
+        modelos = [MODELO_DEFAULT]
+    else:
+        try:
+            modelos = parse_modelos(args.modelos)
+        except ValueError as e:
+            raise SystemExit(str(e))
+    print("Modelos: " + ", ".join(REGISTRO[m].nombre for m in modelos))
+
     try:
-        classification_pipeline(
-        skip_ingest=args.skip_ingest,
-        skip_normalize=args.skip_normalize,
-        skip_classify=args.skip_classify,
-        lang=args.lang,
-        limit=args.n,
-    )
+        classification_pipeline(lang=args.lang, limit=args.n, modelos=modelos)
     except Exception as e:
-        print(f"Error: {e}")
+        print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
+    print(f"Pipeline completed successfully -> {OUTPUT_CSV}")
