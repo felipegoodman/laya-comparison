@@ -6,3 +6,4 @@ categories.json
 emailtest/normalized_emails.json
 emailtest/*.csv
 emailtest/email_criteria.py
+*.sqlite3
