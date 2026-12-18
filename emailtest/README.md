@@ -31,16 +31,21 @@ python emailtest/email_classifier.py --n 20 --modelos 1,2 # Laya y Kev a la vez
 
 ## Salida
 
-Se escribe en `emailtest/classified_emails.csv`.
+Se escribe en `emailtest/classified_emails_<fecha y hora de fin>.csv`, por ejemplo `classified_emails_2026-12-18_13-30-05.csv`.
 
-- Un modelo: columnas normales (`categoria`, `probabilidad`, ...).
-- Varios modelos: cada modelo tiene sus columnas con prefijo (`laya_categoria`, `kev_categoria`, ...).
+Por cada correo se guardan `id`, `from`, `subject` y, por cada modelo:
+
+- `categoria`: lo que eligió el modelo.
+- `probabilidad`: su probabilidad para esa categoría.
+- `segundos`: tiempo que tardó en responder.
+
+- Un modelo: `categoria`, `probabilidad`, `segundos`.
+- Varios modelos: con prefijo (`laya_categoria`, `bert_xnli_probabilidad`, ...).
 
 ## Umbrales
 
-Las categorías, destinos y umbrales vienen de `categories.json`. Si la probabilidad
-o el margen no llegan al umbral, el correo pasa a revisión manual. La regla es igual
-para todos los modelos.
+El CSV no aplica umbrales: guarda la elección del modelo tal cual. Las descripciones
+de las categorías vienen de `categories.json`.
 
 ## Agregar otro modelo
 

@@ -5,10 +5,24 @@ Para agregar un modelo: crea su archivo aquí, y agrégalo a REGISTRO.
 
 from .kev_clf import KevClasificador
 from .laya_clf import LayaClasificador
+from .zeroshot_clf import (
+    BertXnliClasificador,
+    HorizonSmallClasificador,
+    MdebertaXnliClasificador,
+    SelectraMediumClasificador,
+    SelectraSmallClasificador,
+    XlmrXnliClasificador,
+)
 
 REGISTRO = {
     "1": LayaClasificador,
     "2": KevClasificador,
+    "3": BertXnliClasificador,
+    "4": SelectraSmallClasificador,
+    "5": SelectraMediumClasificador,
+    "6": XlmrXnliClasificador,     # SLOW
+    "7": MdebertaXnliClasificador, # SLOW
+    "8": HorizonSmallClasificador, # SLOW
 }
 MODELO_DEFAULT = "1"
 

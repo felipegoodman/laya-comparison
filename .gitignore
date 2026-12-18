@@ -5,5 +5,5 @@ __pycache__
 categories.json
 emailtest/normalized_emails.json
 emailtest/*.csv
-emailtest/email_criteria.py
+emailtest/*.ods
 *.sqlite3

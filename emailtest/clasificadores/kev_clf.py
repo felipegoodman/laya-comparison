@@ -27,7 +27,7 @@ class KevClasificador(Clasificador):
     nombre = "kev"
 
     def cargar(self):
-        self._url = os.environ.get("KEV_URL", "http://127.0.0.1:8009").rstrip("/")
+        self._url = os.environ.get("KEV_URL", "http://127.0.0.1:8080").rstrip("/")
         self._model = os.environ.get("KEV_MODEL", "kev-latest")
         try:
             with urllib.request.urlopen(self._url + "/v1/models", timeout=10) as r:
