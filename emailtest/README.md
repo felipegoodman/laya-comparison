@@ -8,14 +8,6 @@ Usa `cuerpo_texto` como texto principal del correo.
 1. Instala dependencias: `pip install -r requirements.txt`
 2. Crea `.env` en la raíz (copia `.env.example`):
   - `CLF_DB_PATH`: ruta a `clf_emails.sqlite3` (por defecto, la raíz del repo)
-  - `KEV_URL`: dirección del servicio Kev (por defecto `http://127.0.0.1:8009`)
-3. Solo si vas a usar Kev (modelo 2), levanta el servicio en otra terminal:
-  ```
-   cd ~/Documents/work/kev
-   python -m kev.serve --run jaredpalmer/kev-0.8b --device cpu --port 8009
-  ```
-   Espera a que diga `Uvicorn running on http://127.0.0.1:8009`.
-
 
 
 ## Modelos
@@ -26,7 +18,7 @@ Cada modelo tiene un número. Ese número es el que va en `--modelos`.
 | Nº  | Nombre (columnas CSV) | Modelo                                                      | Tipo                                            | Licencia   | Notas                                              |
 | --- | --------------------- | ----------------------------------------------------------- | ----------------------------------------------- | ---------- | -------------------------------------------------- |
 | 1   | `laya`                | `convaiinnovations/laya` (checkpoint multilingüe)           | Clasificador Laya, dentro del script            | Apache 2.0 | **Default**. Si no pones `--modelos`, se usa este. |
-| 2   | `kev`                 | `jaredpalmer/kev-0.8b`                                      | Servicio aparte por HTTP (`KEV_URL`)            | Apache 2.0 | Requiere `kev.serve` corriendo antes.              |
+| 2   | `gliner`              | `fastino/GLiNER2.5-multi-Decide`                            | Clasificador GLiNER, dentro del script          | Apache 2.0 | Multilingüe. Recibe las categorías en cada llamada. |
 | 3   | `bert_xnli`           | `Recognai/bert-base-spanish-wwm-cased-xnli`                 | Zero-shot NLI, español (BETO, ~110M parámetros) | MIT        |                                                    |
 | 4   | `selectra_small`      | `Recognai/zeroshot_selectra_small`                          | Zero-shot NLI, español (~22M parámetros)        | Apache 2.0 | Más liviano.                                       |
 | 5   | `selectra_medium`     | `Recognai/zeroshot_selectra_medium`                         | Zero-shot NLI, español (~41M parámetros)        | Apache 2.0 |                                                    |
@@ -37,13 +29,13 @@ Cada modelo tiene un número. Ese número es el que va en `--modelos`.
 
 Qué quiere decir cada tipo:
 
-- **Laya (1)** y **zero-shot (3–8)** corren dentro del mismo proceso de Python, en CPU.
+- **Laya (1)**, **GLiNER (2)** y **zero-shot (3–8)** corren dentro del mismo proceso de Python, en CPU.
 La primera vez bajan sus pesos de Hugging Face a `~/.cache/huggingface/hub/`; las siguientes
 corridas usan esa caché.
-- **Kev (2)** corre como servicio aparte. El script solo le envía peticiones a `KEV_URL`.
+- **GLiNER (2)**: recibe el texto y el mapa `{id: descripción}` de `categories.json`. No genera texto.
 - **Zero-shot (3–8)**: cada categoría de `categories.json` se convierte en una hipótesis
 ("El contenido de este correo corresponde a *…*") y el modelo puntúa cada una. Por eso tardan
-más que Laya y Kev.
+más que Laya y GLiNER.
 
 
 
@@ -56,13 +48,13 @@ python emailtest/email_classifier.py
 # Laya, 20 correos
 python emailtest/email_classifier.py --n 20
 
-# Solo Kev (necesita kev.serve arriba)
+# Solo GLiNER
 python emailtest/email_classifier.py --n 20 --modelos 2
 
-# Laya y Kev a la vez
+# Laya y GLiNER a la vez
 python emailtest/email_classifier.py --n 20 --modelos 1,2
 
-# Solo zero-shot en español (sin Kev)
+# Solo zero-shot en español
 python emailtest/email_classifier.py --n 20 --modelos 3,4,5
 
 # Un zero-shot multilingüe (lento)
@@ -87,7 +79,7 @@ Correos a clasificar: 10
 
 ## Primera vez y descargas
 
-- La primera vez que usas un modelo, `transformers` o `laya` lo bajan de Hugging Face
+- La primera vez que usas un modelo, `transformers`, `laya` o `gliner2` lo bajan de Hugging Face
 (verás barras de descarga). Las siguientes veces usan la caché.
 - Para trabajar sin red después de la primera descarga:
   ```
@@ -96,7 +88,7 @@ Correos a clasificar: 10
 - El script fuerza IPv4 al resolver nombres. En algunas redes, Python se queda colgado al
 conectar por IPv6 con Hugging Face; ese parche evita el cuelgue.
 - Los modelos 6, 7 y 8 son los pesados. El 6 (XLM-RoBERTa large) baja unos 2.2 GB. Todos corren
-en CPU, así que tardan más que Laya y Kev.
+en CPU, así que tardan más que Laya y GLiNER.
 
 
 
@@ -110,7 +102,7 @@ Por cada correo se guardan `id`, `from`, `subject` y, por cada modelo:
 - `probabilidad`: su probabilidad para esa categoría.
 - `segundos`: tiempo que tardó en responder.
 - Un modelo: `categoria`, `probabilidad`, `segundos`.
-- Varios modelos: con prefijo (`laya_categoria`, `bert_xnli_probabilidad`, `selectra_small_segundos`, ...).
+- Varios modelos: con prefijo (`laya_categoria`, `gliner_probabilidad`, `selectra_small_segundos`, ...).
 
 
 
@@ -125,4 +117,3 @@ de las categorías vienen de `categories.json`. Existen umbrales en algunas cate
   y que implemente `cargar()` y `predecir()`. Para zero-shot, hereda de `ZeroShotClasificador`
    en `zeroshot_clf.py` y solo define `nombre` y `modelo_hf`.
 2. Regístrala en `REGISTRO` en `emailtest/clasificadores/__init__.py` con un número nuevo.
-

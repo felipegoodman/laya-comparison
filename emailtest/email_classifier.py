@@ -120,7 +120,7 @@ def classify_emails(correos, clasificadores):
 
 
 def classification_pipeline(lang="es", limit=DEFAULT_LIMIT, modelos=(MODELO_DEFAULT,)):
-    # Cargar modelos antes de leer la base: si falta algo (servicio Kev, Laya), falla rápido.
+    # Cargar modelos antes de leer la base: si falta algo (Laya, GLiNER), falla rápido.
     clasificadores = [REGISTRO[m](CATEGORIES, lang=lang) for m in modelos]
     for clf in clasificadores:
         print(f"Cargando {clf.nombre} (si el modelo no está en caché, se descarga de Hugging Face)...", flush=True)

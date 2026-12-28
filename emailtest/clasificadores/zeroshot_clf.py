@@ -1,7 +1,7 @@
 """Modelos zero-shot (NLI) para clasificar correos.
 
 Cada categoría de categories.json entra como etiqueta candidata con su descripción
-(el mismo criterio que usan Laya y Kev). El modelo NLI puntúa cada etiqueta dentro de
+(el mismo criterio que usan Laya y GLiNER). El modelo NLI puntúa cada etiqueta dentro de
 la plantilla de hipótesis y el softmax sobre esas puntuaciones da las probabilidades.
 
 Siempre corren en CPU (device=-1): el torch instalado es solo CPU.

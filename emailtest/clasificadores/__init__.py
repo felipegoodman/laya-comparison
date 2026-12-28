@@ -3,7 +3,7 @@
 Para agregar un modelo: crea su archivo aquí, y agrégalo a REGISTRO.
 """
 
-from .kev_clf import KevClasificador
+from .gliner_clf import GlinerClasificador
 from .laya_clf import LayaClasificador
 from .zeroshot_clf import (
     BertXnliClasificador,
@@ -16,7 +16,7 @@ from .zeroshot_clf import (
 
 REGISTRO = {
     "1": LayaClasificador,
-    "2": KevClasificador,
+    "2": GlinerClasificador,
     "3": BertXnliClasificador,
     "4": SelectraSmallClasificador,
     "5": SelectraMediumClasificador,
