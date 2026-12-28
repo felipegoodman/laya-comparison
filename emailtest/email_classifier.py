@@ -50,6 +50,17 @@ DB_PATH = Path(os.environ.get("CLF_DB_PATH") or (_ROOT / "clf_emails.sqlite3"))
 DEFAULT_LIMIT = 400
 PROGRESO_CADA = 10  # imprime avance cada N correos
 
+# Columnas fijas cuando se lee un CSV con --csv. Mismos nombres que SQLite.
+COLUMNS_TO_READ_CSV = {
+    "id": "id",
+    "sender": "remitente",
+    "subject": "asunto",
+    "raw_body": "cuerpo_texto",
+}
+
+# cuerpo_html / cuerpo_texto pueden superar el límite default de csv (131072).
+csv.field_size_limit(10**9)
+
 
 def ruta_salida() -> Path:
     """classified_emails_<fecha y hora de fin>.csv, con la hora en que se escribe el resultado."""
@@ -57,6 +68,60 @@ def ruta_salida() -> Path:
 
 # Columnas por modelo. Con un solo modelo van sin prefijo; con varios, prefijo "<nombre>_".
 COLUMNAS = ["categoria", "probabilidad", "segundos"]
+
+
+def leer_correos_csv(path, limit: int = DEFAULT_LIMIT):
+    """Primeros N registros de un CSV con cuerpo_texto no vacío.
+
+    Columnas leídas: las de COLUMNS_TO_READ_CSV, iguales a SQLite.
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise SystemExit(f"No existe el CSV: {path}")
+    col_id = COLUMNS_TO_READ_CSV["id"]
+    col_sender = COLUMNS_TO_READ_CSV["sender"]
+    col_subject = COLUMNS_TO_READ_CSV["subject"]
+    col_body = COLUMNS_TO_READ_CSV["raw_body"]
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames is None:
+            raise SystemExit(f"CSV vacío: {path}")
+        faltan = [c for c in COLUMNS_TO_READ_CSV.values() if c not in reader.fieldnames]
+        if faltan:
+            raise SystemExit(
+                f"CSV {path} no tiene columnas {faltan}. "
+                f"Esperadas: {list(COLUMNS_TO_READ_CSV.values())}. "
+                f"Hay: {reader.fieldnames}"
+            )
+        filas = list(reader)
+
+    def clave_id(row):
+        raw = (row.get(col_id) or "").strip()
+        try:
+            return (0, int(raw))
+        except ValueError:
+            return (1, raw)
+
+    filas.sort(key=clave_id)
+    correos = []
+    for row in filas:
+        body = (row.get(col_body) or "").strip()
+        if not body:
+            continue
+        raw_id = (row.get(col_id) or "").strip()
+        try:
+            row_id = int(raw_id)
+        except ValueError:
+            row_id = raw_id
+        correos.append({
+            "id": row_id,
+            "from": (row.get(col_sender) or "").strip(),
+            "subject": (row.get(col_subject) or "").strip(),
+            "body": body,
+        })
+        if len(correos) >= limit:
+            break
+    return correos
 
 
 def leer_correos(limit: int = DEFAULT_LIMIT):
@@ -119,7 +184,7 @@ def classify_emails(correos, clasificadores):
     return salida
 
 
-def classification_pipeline(lang="es", limit=DEFAULT_LIMIT, modelos=(MODELO_DEFAULT,)):
+def classification_pipeline(lang="es", limit=DEFAULT_LIMIT, modelos=(MODELO_DEFAULT,), csv_path=None):
     # Cargar modelos antes de leer la base: si falta algo (Laya, GLiNER), falla rápido.
     clasificadores = [REGISTRO[m](CATEGORIES, lang=lang) for m in modelos]
     for clf in clasificadores:
@@ -128,18 +193,30 @@ def classification_pipeline(lang="es", limit=DEFAULT_LIMIT, modelos=(MODELO_DEFA
         clf.cargar()
         print(f"{clf.nombre} cargado en {time.perf_counter() - inicio:.1f}s", flush=True)
 
-    correos = leer_correos(limit)
+    if csv_path:
+        correos = leer_correos_csv(csv_path, limit)
+        vacio = f"No hay correos con {COLUMNS_TO_READ_CSV['raw_body']} en {csv_path}"
+    else:
+        correos = leer_correos(limit)
+        vacio = "No hay correos con cuerpo_texto en clf_emails"
     if not correos:
-        raise SystemExit("No hay correos con cuerpo_texto en clf_emails")
+        raise SystemExit(vacio)
     print(f"Correos a clasificar: {len(correos)}", flush=True)
 
     return classify_emails(correos, clasificadores)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Clasifica correos de clf_emails (SQLite).")
+    parser = argparse.ArgumentParser(description="Clasifica correos de clf_emails (SQLite) o de un CSV.")
     parser.add_argument("--lang", default="es", help="idioma para Laya")
     parser.add_argument("--n", type=int, default=DEFAULT_LIMIT, help="primeros N correos (por id)")
+    parser.add_argument(
+        "--csv",
+        default=None,
+        help="ruta a un CSV. Columnas: "
+        + ", ".join(COLUMNS_TO_READ_CSV.values())
+        + ". Sin este flag se lee SQLite.",
+    )
     parser.add_argument(
         "--modelos",
         default=None,
@@ -160,9 +237,15 @@ if __name__ == "__main__":
         except ValueError as e:
             raise SystemExit(str(e))
     print("Modelos: " + ", ".join(REGISTRO[m].nombre for m in modelos))
+    if args.csv:
+        print(f"Fuente: CSV {args.csv}")
+    else:
+        print(f"Fuente: SQLite {DB_PATH}")
 
     try:
-        salida = classification_pipeline(lang=args.lang, limit=args.n, modelos=modelos)
+        salida = classification_pipeline(
+            lang=args.lang, limit=args.n, modelos=modelos, csv_path=args.csv
+        )
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)

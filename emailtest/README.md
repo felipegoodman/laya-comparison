@@ -1,7 +1,7 @@
 # Clasificación de correos
 
-Lee los correos de la tabla `clf_emails` (SQLite) y los clasifica con uno o más modelos.
-Usa `cuerpo_texto` como texto principal del correo.
+Lee los correos de la tabla `clf_emails` (SQLite) o de un CSV (`--csv`) y los clasifica con uno o más modelos.
+En SQLite y en CSV usa las mismas columnas: `id`, `remitente`, `asunto`, `cuerpo_texto`.
 
 ## Antes de correr
 
@@ -59,9 +59,13 @@ python emailtest/email_classifier.py --n 20 --modelos 3,4,5
 
 # Un zero-shot multilingüe (lento)
 python emailtest/email_classifier.py --n 10 --modelos 7
+
+# Desde un CSV (columnas id, remitente, asunto, cuerpo_texto)
+python emailtest/email_classifier.py --csv clf_emails.csv --modelos 2
 ```
 
 - `--n`: cuántos correos tomar (los primeros por `id`).
+- `--csv`: ruta a un CSV. Columnas fijas en `COLUMNS_TO_READ_CSV`: `id`, `remitente`, `asunto`, `cuerpo_texto`. Sin este flag se lee SQLite.
 - `--modelos`: números separados por coma, por ejemplo `1,3,4`. Si no lo pones, se usa Laya (1).
 
 Mientras corre, el script imprime el avance por modelo:
